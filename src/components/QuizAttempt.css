@@ -481,6 +481,16 @@
   .quiz-attempt__lang-grid {
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   }
+  .quiz-attempt__start-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .quiz-attempt__start-actions .quiz-attempt__start-btn,
+  .quiz-attempt__choose-lang-btn {
+    width: 100%;
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
 }
 
 /* ── Question card ───────────────────────────────────────── */
@@ -952,8 +962,80 @@
   .quiz-attempt__desc-inner {
     overflow-y: visible;
   }
+  /* The wrap/card were capped at the body height (max-height: 100% +
+     overflow: hidden on a shrinkable flex item), so on phones the card was
+     squashed and the Start Quiz button spilled outside it, unreachable.
+     Let them grow with their content and let the body do the scrolling. */
   .quiz-attempt__desc-wrap {
     height: auto;
+    max-height: none;
+    margin: 0 auto;
+    flex-shrink: 0;
+  }
+  .quiz-attempt__desc-card {
+    overflow: visible;
+    flex-shrink: 0;
+  }
+  .quiz-attempt__start-actions {
+    width: 100%;
+  }
+  .quiz-attempt__start-btn,
+  .quiz-attempt__choose-lang-btn {
+    max-width: 100%;
+    white-space: normal;
+    font-size: 0.95rem;
+  }
+
+  /* Tighter intro typography so the instructions fit the card on phones */
+  .quiz-attempt__desc-inner {
+    gap: var(--space-2);
+  }
+  .quiz-attempt__desc-title {
+    font-size: 1.15rem;
+    margin-bottom: var(--space-2);
+  }
+  .quiz-attempt__desc-body,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown {
+    padding: 0 var(--space-1);
+  }
+  .quiz-attempt__desc-body {
+    gap: var(--space-2);
+  }
+  .quiz-attempt__desc-body p,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown p {
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown p {
+    margin-bottom: var(--space-3);
+  }
+  .quiz-attempt__instructions-title {
+    font-size: 1.05rem;
+    margin-top: var(--space-3);
+    margin-bottom: var(--space-2);
+  }
+  .quiz-attempt__instructions-list {
+    margin-bottom: var(--space-3);
+  }
+  .quiz-attempt__instructions-list li,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown li {
+    font-size: 0.875rem;
+    line-height: 1.5;
+    padding-top: var(--space-1);
+    padding-bottom: var(--space-1);
+  }
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown ul,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown ol {
+    padding-left: var(--space-5);
+  }
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h1 { font-size: 1.2rem; }
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h2 { font-size: 1.1rem; }
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h3,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h4,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h5,
+  .quiz-attempt__desc-inner .quiz-attempt__desc-markdown h6 {
+    font-size: 1rem;
+    margin: var(--space-3) 0 var(--space-2) 0;
   }
   .quiz-attempt__question-inner {
     padding: var(--space-4);
