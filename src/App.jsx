@@ -61,6 +61,9 @@ import PDFTemplateConfig from './components/PDFTemplateConfig'
 import ActiveTracking from './components/ActiveTracking'
 import OrganizationManager from './components/OrganizationManager'
 import { useTranslatedContent } from './hooks/useTranslatedContent'
+import { authHeader, clearSession, getToken } from './services/sso'
+
+const SSO_API_BASE = 'https://happimynd.com/new_api'
 
 // Product name. Deliberately kept out of CHROME_TEXT: it's a brand name, so it
 // must render identically in every language rather than being machine-translated.
@@ -232,6 +235,11 @@ function App() {
   useEffect(() => {
     // Check for existing user in localStorage
     const storedUser = localStorage.getItem('currentUser');
+    // Sessions from before HappiMynd sign-in have no token: sign in again.
+    if (storedUser && !getToken()) {
+      clearSession();
+      return;
+    }
     if (storedUser) {
       try {
         const user = JSON.parse(storedUser);
@@ -239,8 +247,29 @@ function App() {
         checkUserRole(user);
       } catch (err) {
         console.error('Error parsing stored user:', err);
-        localStorage.removeItem('currentUser');
+        clearSession();
+        return;
       }
+      // Refresh from the server: roles follow the Admin Panel's number list,
+      // and an expired or invalid token means signing in again.
+      fetch(`${SSO_API_BASE}/auth/me`, { headers: { ...authHeader(), 'ngrok-skip-browser-warning': 'true' } })
+        .then(async (res) => {
+          if (res.status === 401) {
+            clearSession();
+            setUser(null);
+            setIsAdmin(false);
+            setIsSuperAdmin(false);
+            return;
+          }
+          if (!res.ok) return; // offline / server hiccup: keep the cached user
+          const data = await res.json();
+          if (data && data.user) {
+            localStorage.setItem('currentUser', JSON.stringify(data.user));
+            setUser(data.user);
+            checkUserRole(data.user);
+          }
+        })
+        .catch(() => { /* keep the cached user */ });
     }
   }, [])
 
@@ -628,7 +657,7 @@ function App() {
                     {darkMode ? <Brightness7Icon /> : <Brightness4Icon />}
                   </IconButton>
                   <button className="btn btn--secondary" onClick={() => {
-                    localStorage.removeItem('currentUser');
+                    clearSession();
                     setUser(null);
                     setIsAdmin(false);
                     setIsSuperAdmin(false);

@@ -8,6 +8,10 @@ import { useTranslatedContent } from '../hooks/useTranslatedContent'
 import { getAgeCategory, MIN_SIGNUP_AGE, MAX_SIGNUP_AGE } from '../utils/age'
 import { emptyGuardianConsent, isConsentComplete, saveGuardianConsent } from '../utils/guardianConsent'
 import ParentGuardianConsent, { GUARDIAN_CONSENT_STRINGS, GUARDIAN_CONSENT_BLOCKED_MESSAGE } from './ParentGuardianConsent'
+import { saveSession, shouldRunSilentCheck, startSso, takeSsoParams } from '../services/sso'
+
+// The SSO effect must run once per page load, even under StrictMode.
+let ssoStarted = false
 
 const API_BASE = 'https://happimynd.com/new_api';
 
@@ -66,6 +70,19 @@ const UI_TEXT = {
   showPassword: 'Show password',
   hidePassword: 'Hide password',
   newHere: 'New here?',
+  continueWithHappimynd: 'Continue with HappiMynd',
+  ssoHint: 'Log in or sign up with your HappiMynd mobile number and OTP. No password needed.',
+  signingIn: 'Signing you in...',
+  finishIntro: 'Almost done! Tell us a little about yourself to set up Quizzard.',
+  legacyMatchHint: 'We found a Quizzard account with your email. Link it once to keep your quizzes and results.',
+  newToQuizzard: "I'm new to Quizzard",
+  haveAccount: 'I have a Quizzard account',
+  linkHint: 'Used Quizzard before with an email and password? Enter them once to keep your quizzes and results. After that you will only need your mobile OTP.',
+  linkAccount: 'Link my account',
+  linking: 'Linking...',
+  createAccount: 'Create my Quizzard account',
+  creating: 'Creating...',
+  startOver: 'Use a different HappiMynd number',
   uspLanguagesTitle: '35+ Languages',
   uspLanguagesText: "Take quizzes in a language you're comfortable with.",
   uspQuizzesTitle: 'Under 60 Seconds',
@@ -187,15 +204,16 @@ const EyeOffIcon = () => (
 // Value props shown under the sign-in block. Titles carry the headline number,
 // so the description stays a single sentence that translates cleanly.
 // Tab order drives both the header strip and every `tab === n` branch below.
-const TAB_LOGIN = 0;
+// Shown after the first HappiMynd sign-in, when there is no Quizzard account yet.
+const TAB_LINK = 0;
 const TAB_SIGNUP = 1;
-const TAB_FORGOT = 2;
 
 const TABS = [
-  { id: TAB_LOGIN, label: 'login' },
-  { id: TAB_SIGNUP, label: 'signUp' },
-  { id: TAB_FORGOT, label: 'forgotPassword' },
+  { id: TAB_SIGNUP, label: 'newToQuizzard' },
+  { id: TAB_LINK, label: 'haveAccount' },
 ];
+
+const GENDER_VALUES = ['Male', 'Female', 'Non-binary', 'Prefer not to say'];
 
 const USP_CARDS = [
   { id: 'languages', icon: <GlobeIcon />, title: 'uspLanguagesTitle', text: 'uspLanguagesText' },
@@ -225,13 +243,9 @@ function AuthPage() {
   // with) the app-wide language so the choice carries into the dashboard.
   const [preferredLanguage, setPreferredLanguage] = useState(language)
   const [registrationType, setRegistrationType] = useState('individual')
-  const [organization, setOrganization] = useState('') // Added organization state
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const [userRole, setUserRole] = useState('user')
-  const [showResend, setShowResend] = useState(false)
-  const [resetEmailSent, setResetEmailSent] = useState(false)
   const [profiles, setProfiles] = useState([])
   const [loadingProfiles, setLoadingProfiles] = useState(false)
 
@@ -353,247 +367,141 @@ function AuthPage() {
     }
   };
 
-  const handleAuth = async (isSignUp) => {
-    setLoading(true) // Move setLoading to the beginning for immediate feedback
+  // ---- HappiMynd SSO ---------------------------------------------------
+  // 'start': "Continue with HappiMynd" | 'busy': redirecting / exchanging the
+  // code | 'new': signed in to HappiMynd but no Quizzard account yet.
+  const [stage, setStage] = useState('start')
+  const [pendingToken, setPendingToken] = useState('')
+  const [legacyMatch, setLegacyMatch] = useState(false)
+
+  const postJson = async (path, body) => {
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.error) {
+      throw new Error(result.error || `Request failed (${response.status})`);
+    }
+    return result;
+  };
+
+  const finishSignIn = (result) => {
+    const savedLang = result.user.preferredLanguage || result.user.preferred_language;
+    if (savedLang) setLanguage(savedLang);
+    saveSession(result.user, result.token);
+    // Reload so the app starts with the signed-in user.
+    window.location.reload();
+  };
+
+  // Coming back from happimynd.com/v2/sso with a one-time code, or (first
+  // visit in this tab) silently checking whether the user is logged in there.
+  useEffect(() => {
+    if (ssoStarted) return; // StrictMode runs effects twice in dev
+    ssoStarted = true;
+
+    const { code, error: ssoError } = takeSsoParams();
+    if (code) {
+      setStage('busy');
+      postJson('/auth/sso', { code })
+        .then((result) => {
+          if (result.status === 'signed_in') {
+            finishSignIn(result);
+            return;
+          }
+          const who = result.identity || {};
+          setPendingToken(result.pendingToken);
+          setLegacyMatch(Boolean(result.legacyEmailMatch));
+          if (who.name) setUserName(String(who.name));
+          if (who.age) setAge(String(who.age));
+          if (who.gender) {
+            const match = GENDER_VALUES.find((g) => g.toLowerCase() === String(who.gender).toLowerCase());
+            if (match) setGender(match);
+          }
+          if (who.email) setEmail(String(who.email));
+          setTab(result.legacyEmailMatch ? TAB_LINK : TAB_SIGNUP);
+          setStage('new');
+        })
+        .catch((err) => {
+          setError(err.message || 'Sign-in failed. Please try again.');
+          setStage('start');
+        });
+      return;
+    }
+    if (!ssoError && shouldRunSilentCheck()) {
+      setStage('busy');
+      startSso({ silent: true });
+    }
+  }, []);
+
+  const handleRegister = async () => {
     setError('')
-    setSuccess('')
-    setShowResend(false)
+    if (!userName.trim()) {
+      setError(UI_TEXT.enterUserName);
+      return;
+    }
+    if (!age.trim() || isNaN(ageNum) || ageNum < MIN_SIGNUP_AGE || ageNum > MAX_SIGNUP_AGE) {
+      setError(`Please enter a valid age (${MIN_SIGNUP_AGE}-${MAX_SIGNUP_AGE}).`);
+      return;
+    }
+    if (!profile || !profile.trim()) {
+      setError(UI_TEXT.selectProfileError);
+      return;
+    }
+    // Users aged 13-17 must acknowledge the Parent/Guardian consent first.
+    if (isMinor && !isConsentComplete(guardianConsent)) {
+      setShowGuardianValidation(true);
+      setError(GUARDIAN_CONSENT_BLOCKED_MESSAGE);
+      return;
+    }
+    const trimmedCode = registrationType === 'company' ? onboardingCode.trim() : '';
+    if (registrationType === 'company' && (!trimmedCode || !verifiedOrgName)) {
+      setError(trimmedCode ? 'The company code entered is not valid. Clear it to sign up individually.' : UI_TEXT.enterCompanyCodeError);
+      return;
+    }
 
-    let hasError = false; // Track if an error occurred
-    
+    setLoading(true)
     try {
-      if (isSignUp) {
-        // Targeted validation checks with clear, specific error messages
-        if (!userName.trim()) {
-          setError(UI_TEXT.enterUserName);
-          hasError = true;
-          return;
-        }
-        if (!age.trim() || isNaN(ageNum) || ageNum < MIN_SIGNUP_AGE || ageNum > MAX_SIGNUP_AGE) {
-          setError(`Please enter a valid age (${MIN_SIGNUP_AGE}-${MAX_SIGNUP_AGE}).`);
-          hasError = true;
-          return;
-        }
-        if (!email.trim()) {
-          setError(UI_TEXT.enterEmail);
-          hasError = true;
-          return;
-        }
-        if (!profile || !profile.trim()) {
-          setError(UI_TEXT.selectProfileError);
-          hasError = true;
-          return;
-        }
-        if (!password.trim()) {
-          setError(UI_TEXT.enterPassword);
-          hasError = true;
-          return;
-        }
-        // Users aged 13-17 must have a complete, acknowledged Parent/Guardian
-        // Information & Consent section before signup can proceed.
-        if (isMinor && !isConsentComplete(guardianConsent)) {
-          setShowGuardianValidation(true);
-          setError(GUARDIAN_CONSENT_BLOCKED_MESSAGE);
-          hasError = true;
-          return;
-        }
-        // If company registration is selected, code must be provided and valid
-        const isIndividual = registrationType === 'individual';
-        const trimmedCode = isIndividual ? '' : onboardingCode.trim();
-        if (registrationType === 'company') {
-          if (!trimmedCode) {
-            setError(UI_TEXT.enterCompanyCodeError);
-            hasError = true;
-            return;
-          }
-          if (!verifiedOrgName) {
-            setError('The company code entered is not valid. Clear it to sign up individually.');
-            hasError = true;
-            return;
-          }
-        }
-
-        console.log('🚀 Starting signup process...', { email, userName, profile, userRole, organization: verifiedOrgName || 'Individual', userCode: trimmedCode })
-
-        // Sign up using the API directly
-        const response = await fetch(`${API_BASE}/auth/signup`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'ngrok-skip-browser-warning': 'true'
-          },
-          body: JSON.stringify({
-            email,
-            password,
-            role: userRole,
-            userName: userName,
-            user_name: userName,
-            age: ageNum,
-            // Optional; omitted entirely when left unselected since the API
-            // only accepts one of its exact allowed gender strings.
-            ...(gender ? { gender } : {}),
-            profile: profile,
-            userCode: trimmedCode,
-            organization: verifiedOrgName || 'Individual',
-            // Preferred language chosen during registration (both casings for
-            // whichever the backend validator expects).
-            preferredLanguage: preferredLanguage,
-            preferred_language: preferredLanguage,
-            // Only present for 13-17 signups; records that the minor
-            // acknowledged having informed their parent/guardian.
-            ...(isMinor ? {
-              isMinor: true,
-              guardianConsentAcknowledged: guardianConsent.acknowledged,
-            } : {})
-          })
-        });
-
-        const result = await response.json();
-
-        if (result.error) {
-          // Handle specific signup errors
-          if (result.error.toLowerCase().includes('already exists')) {
-            setError('An account with this email already exists. Please use a different email or try logging in.');
-          } else if (result.error.toLowerCase().includes('required')) {
-            setError('Missing required fields. Please fill in all required information.');
-          } else {
-            setError(result.error);
-          }
-          hasError = true;
-          return;
-        }
-
-        if (result.user) {
-          console.log('✅ Signup successful, user created:', result.user);
-          // Persist the language chosen during registration so it's already
-          // active when the user logs in and lands on their dashboard.
-          setLanguage(preferredLanguage);
-          // Remember consent locally against this email so the assessment
-          // flow (QuizAttempt) doesn't ask the same parent/guardian again.
-          if (isMinor) {
-            saveGuardianConsent(email, { ...guardianConsent, age: ageNum });
-          }
-          setSuccess('Account created successfully! Redirecting to sign-in...');
-          // Clear form and switch to sign-in tab after successful signup
-          setTimeout(() => {
-            console.log('🔄 Switching to sign-in tab...');
-            setTab(0); // Switch to Sign In tab
-            setEmail('');
-            setPassword('');
-            setUserName('');
-            setAge('');
-            setGender('');
-            setProfile('');
-            setGuardianConsent(emptyGuardianConsent());
-            setShowGuardianValidation(false);
-            setRegistrationType('individual');
-            setOrganization(''); // Clear organization field
-            setOnboardingCode('');
-            setVerifiedOrgName('');
-            setCodeVerificationError('');
-            setUserRole('user');
-            setSuccess('');
-            setLoading(false); // Turn off loading after redirect
-          }, 1000); // Reduce timeout to 1 second for faster redirection
-        } else {
-          console.log('❌ Signup failed - no user data returned');
-          setError('Signup failed - please try again');
-          hasError = true;
-        }
-      } else {
-        // Sign in validation checks
-        if (!email.trim()) {
-          setError(UI_TEXT.enterEmail);
-          hasError = true;
-          return;
-        }
-        if (!password.trim()) {
-          setError(UI_TEXT.enterPassword);
-          hasError = true;
-          return;
-        }
-
-        // Sign in using the API directly
-        const response = await fetch(`${API_BASE}/auth/signin`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'ngrok-skip-browser-warning': 'true'
-          },
-          body: JSON.stringify({
-            email,
-            password
-          })
-        });
-
-        const result = await response.json();
-
-        if (result.error) {
-          // Handle specific login errors
-          if (result.error.toLowerCase().includes('invalid email') || result.error.toLowerCase().includes('invalid password') || result.error.toLowerCase().includes('invalid credentials')) {
-            setError('Invalid email or password. Please check your credentials and try again.');
-          } else if (result.error.toLowerCase().includes('email') && result.error.toLowerCase().includes('not found')) {
-            setError('No account found with this email. Please check your email or sign up for an account.');
-          } else if (result.error.toLowerCase().includes('required')) {
-            setError('Both email and password are required. Please fill in both fields.');
-          } else {
-            setError(result.error);
-          }
-          hasError = true;
-          return;
-        }
-
-        if (result.user) {
-          console.log('✅ Login successful, user:', result.user);
-          // Apply the language the user chose at registration (if the backend
-          // returns it), so the dashboard renders in their preferred language.
-          const savedLang = result.user.preferredLanguage || result.user.preferred_language;
-          if (savedLang) setLanguage(savedLang);
-          // Store user in localStorage for persistence
-          localStorage.setItem('currentUser', JSON.stringify(result.user));
-          // Reload the page to trigger app re-render with authenticated user
-          window.location.reload();
-        } else {
-          console.log('❌ Login failed - no user data returned');
-          setError('Login failed - please try again');
-          hasError = true;
-        }
+      const result = await postJson('/auth/sso/register', {
+        pendingToken,
+        userName: userName.trim(),
+        age: ageNum,
+        ...(gender ? { gender } : {}),
+        profile,
+        userCode: trimmedCode || null,
+      });
+      setLanguage(preferredLanguage);
+      if (isMinor && result.user && result.user.email) {
+        saveGuardianConsent(result.user.email, { ...guardianConsent, age: ageNum });
       }
+      finishSignIn(result);
     } catch (err) {
-      console.error('Authentication error:', err);
-      if (err.message.includes('Failed to fetch')) {
-        setError('Unable to connect to the server. Please check your internet connection and try again.');
-      } else {
-        setError(err.message || 'An unexpected error occurred. Please try again.');
-      }
-      hasError = true;
-    } finally {
-      // Only set loading to false for login attempts or signup attempts that resulted in an error
-      // Successful signup will turn off loading in the timeout after redirect
-      if (!isSignUp || hasError) {
-        setLoading(false);
-      }
+      setError(err.message || 'Could not create your account. Please try again.');
+      setLoading(false);
     }
   };
 
+  const handleLink = async () => {
+    setError('')
+    setLoading(true)
+    try {
+      finishSignIn(await postJson('/auth/sso/link', { pendingToken, email: email.trim(), password }));
+    } catch (err) {
+      setError(err.message || 'Could not link that account. Please try again.');
+      setLoading(false);
+    }
+  };
+
+  // Switching between "new" and "link" keeps the details pre-filled from HappiMynd.
   const handleTabChange = (newValue) => {
     setTab(newValue);
     if (newValue !== tab) {
-      setEmail('');
       setPassword('');
       setShowPassword(false);
-      setUserName('');
-      setAge('');
-      setGender('');
-      setProfile('');
-      setGuardianConsent(emptyGuardianConsent());
       setShowGuardianValidation(false);
-      setRegistrationType(newValue === 1 ? 'individual' : '');
-      setOrganization('');
       setError('');
       setSuccess('');
-      setShowResend(false);
-      setResetEmailSent(false);
     }
   };
 
@@ -645,52 +553,55 @@ function AuthPage() {
             {/* h2: the hero headline is the page's h1. */}
             <h2 className="auth-form-card__title">{APP_TITLE}</h2>
 
-            <div className="auth-tabs" role="tablist" aria-label={APP_TITLE}>
-              {TABS.map(({ id, label }) => (
+            {stage !== 'new' ? (
+              <div>
+                {error && <div className="auth-alert auth-alert--error" role="alert">{tx(error)}</div>}
                 <button
-                  key={id}
                   type="button"
-                  role="tab"
-                  id={`auth-tab-${id}`}
-                  aria-selected={tab === id}
-                  aria-controls="auth-tabpanel"
-                  className={`auth-tab${tab === id ? ' auth-tab--active' : ''}`}
-                  onClick={() => handleTabChange(id)}
+                  className="auth-submit"
+                  disabled={stage === 'busy'}
+                  onClick={() => { setStage('busy'); startSso(); }}
                 >
-                  {t(label)}
+                  {stage === 'busy' ? t('signingIn') : t('continueWithHappimynd')}
                 </button>
-              ))}
-            </div>
+                <p className="auth-footnote">{t('ssoHint')}</p>
+              </div>
+            ) : (
+              <>
+                <p className="auth-note">{t(legacyMatch ? 'legacyMatchHint' : 'finishIntro')}</p>
 
-            <div
-              id="auth-tabpanel"
-              role="tabpanel"
-              aria-labelledby={`auth-tab-${tab}`}
-            >
-              {tab === TAB_FORGOT ? (
-                /* ---- Forgot Password ---- */
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setLoading(true);
-                    setError('');
-                    setSuccess('');
-                    setResetEmailSent(true);
-                    setLoading(false);
-                  }}
-                >
-                  {error && <div className="auth-alert auth-alert--error" role="alert">{tx(error)}</div>}
-                  {success && <div className="auth-alert auth-alert--success" role="status">{tx(success)}</div>}
+                <div className="auth-tabs" role="tablist" aria-label={APP_TITLE}>
+                  {TABS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      id={`auth-tab-${id}`}
+                      aria-selected={tab === id}
+                      aria-controls="auth-tabpanel"
+                      className={`auth-tab${tab === id ? ' auth-tab--active' : ''}`}
+                      onClick={() => handleTabChange(id)}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
 
+                <div id="auth-tabpanel" role="tabpanel" aria-labelledby={`auth-tab-${tab}`}>
+                  {tab === TAB_LINK ? (
+                    /* ---- Link an old email + password account, once ---- */
+                    <form onSubmit={(e) => { e.preventDefault(); handleLink(); }}>
+                      {error && <div className="auth-alert auth-alert--error" role="alert">{tx(error)}</div>}
+                      <p className="auth-field__hint">{t('linkHint')}</p>
                   <div className="auth-field">
-                    <label className="auth-field__label" htmlFor="auth-reset-email">{t('email')}</label>
+                    <label className="auth-field__label" htmlFor="auth-email">{t('email')}</label>
                     <div className="auth-field__control">
                       <span className="auth-field__icon" aria-hidden="true"><MailIcon /></span>
                       <input
-                        id="auth-reset-email"
+                        id="auth-email"
                         className="auth-input"
                         type="email"
-                        autoComplete="email"
+                        autoComplete="username"
                         placeholder={t('emailPlaceholder')}
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
@@ -698,23 +609,39 @@ function AuthPage() {
                       />
                     </div>
                   </div>
-
-                  {resetEmailSent && (
-                    <div className="auth-alert auth-alert--info" role="status">
-                      <strong>{t('checkEmail')}</strong> {t('resetSentPre')} {email}. {t('resetSentPost')}
+                  <div className="auth-field">
+                    <label className="auth-field__label" htmlFor="auth-password">{t('password')}</label>
+                    <div className="auth-field__control">
+                      <span className="auth-field__icon" aria-hidden="true"><LockIcon /></span>
+                      <input
+                        id="auth-password"
+                        className="auth-input"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder={t('passwordPlaceholder')}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="auth-reveal"
+                        onClick={() => setShowPassword((shown) => !shown)}
+                        aria-label={showPassword ? t('hidePassword') : t('showPassword')}
+                        aria-pressed={showPassword}
+                      >
+                        {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                      </button>
                     </div>
-                  )}
-
-                  <button type="submit" className="auth-submit">{t('resetPassword')}</button>
-                </form>
-              ) : (
-                /* ---- Login / Sign Up ---- */
-                <form onSubmit={(e) => { e.preventDefault(); handleAuth(tab === TAB_SIGNUP); }}>
-                  {error && <div className="auth-alert auth-alert--error" role="alert">{tx(error)}</div>}
-                  {success && <div className="auth-alert auth-alert--success" role="status">{tx(success)}</div>}
-
-                  {tab === TAB_SIGNUP && (
-                    <>
+                  </div>
+                      <button type="submit" className="auth-submit" disabled={loading || !email.trim() || !password}>
+                        {loading ? t('linking') : t('linkAccount')}
+                      </button>
+                    </form>
+                  ) : (
+                    /* ---- New to Quizzard: a few profile details ---- */
+                    <form onSubmit={(e) => { e.preventDefault(); handleRegister(); }}>
+                      {error && <div className="auth-alert auth-alert--error" role="alert">{tx(error)}</div>}
                       <div className="auth-field">
                         <label className="auth-field__label" htmlFor="auth-name">{t('userName')}</label>
                         <div className="auth-field__control">
@@ -804,28 +731,6 @@ function AuthPage() {
                         </div>
                         <p className="auth-field__hint">{t('preferredLanguageHint')}</p>
                       </div>
-                    </>
-                  )}
-
-                  <div className="auth-field">
-                    <label className="auth-field__label" htmlFor="auth-email">{t('email')}</label>
-                    <div className="auth-field__control">
-                      <span className="auth-field__icon" aria-hidden="true"><MailIcon /></span>
-                      <input
-                        id="auth-email"
-                        className="auth-input"
-                        type="email"
-                        autoComplete="email"
-                        placeholder={t('emailPlaceholder')}
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  {tab === TAB_SIGNUP && (
-                    <>
                       <fieldset className="auth-field auth-fieldset">
                         <legend className="auth-field__label">{t('registerAs')}</legend>
                         <div className="auth-choices">
@@ -917,72 +822,33 @@ function AuthPage() {
                           </p>
                         </div>
                       )}
-                    </>
-                  )}
-
-                  <div className="auth-field">
-                    <label className="auth-field__label" htmlFor="auth-password">{t('password')}</label>
-                    <div className="auth-field__control">
-                      <span className="auth-field__icon" aria-hidden="true"><LockIcon /></span>
-                      <input
-                        id="auth-password"
-                        className="auth-input"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete={tab === TAB_SIGNUP ? 'new-password' : 'current-password'}
-                        placeholder={t('passwordPlaceholder')}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        required
-                      />
                       <button
-                        type="button"
-                        className="auth-reveal"
-                        onClick={() => setShowPassword((shown) => !shown)}
-                        aria-label={showPassword ? t('hidePassword') : t('showPassword')}
-                        aria-pressed={showPassword}
+                        type="submit"
+                        className="auth-submit"
+                        disabled={
+                          loading ||
+                          !userName.trim() ||
+                          !age.trim() ||
+                          !profile ||
+                          (registrationType === 'company' && (!onboardingCode.trim() || !verifiedOrgName))
+                        }
                       >
-                        {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                        {loading ? t('creating') : t('createAccount')}
                       </button>
-                    </div>
-                  </div>
+                      <p className="auth-note">
+                        <strong>{t('noteLabel')}</strong> {t('profileNote')}
+                      </p>
+                    </form>
+                  )}
+                </div>
 
-                  <button
-                    type="submit"
-                    className="auth-submit"
-                    disabled={
-                      loading ||
-                      (tab === TAB_SIGNUP && (
-                        !userName.trim() ||
-                        !age.trim() ||
-                        !email.trim() ||
-                        !profile ||
-                        !password.trim() ||
-                        (registrationType === 'company' && (!onboardingCode.trim() || !verifiedOrgName))
-                      ))
-                    }
-                  >
-                    {loading
-                      ? (tab === TAB_SIGNUP ? t('signingUp') : t('loggingIn'))
-                      : (tab === TAB_SIGNUP ? t('signUp') : t('login'))}
+                <p className="auth-footnote">
+                  <button type="button" className="auth-link" onClick={() => startSso()}>
+                    {t('startOver')}
                   </button>
-
-                  {tab === TAB_LOGIN && (
-                    <p className="auth-footnote">
-                      {t('newHere')}{' '}
-                      <button type="button" className="auth-link" onClick={() => handleTabChange(TAB_SIGNUP)}>
-                        {t('signUp')}
-                      </button>
-                    </p>
-                  )}
-
-                  {tab === TAB_SIGNUP && (
-                    <p className="auth-note">
-                      <strong>{t('noteLabel')}</strong> {t('profileNote')}
-                    </p>
-                  )}
-                </form>
-              )}
-            </div>
+                </p>
+              </>
+            )}
           </div>
         </div>
 

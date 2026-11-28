@@ -1,3 +1,4 @@
+import { authHeader } from './sso.js';
 // API service to replace direct SQLite calls in the browser
 // const API_BASE = import.meta.env.DEV
 //   ? '/api'
@@ -12,21 +13,10 @@ class ApiError extends Error {
   }
 }
 
-// Identify the current actor to the backend so it can enforce role-based
-// access (Super Admin / Admin / user). The server reads the x-user-id header.
+// Identify the current user to the backend with the signed session token from
+// HappiMynd sign-in (services/sso.js). The server no longer trusts x-user-id.
 function authHeaders() {
-  try {
-    const stored = localStorage.getItem('currentUser');
-    if (stored) {
-      const user = JSON.parse(stored);
-      if (user && user.id) {
-        return { 'x-user-id': String(user.id), 'x-user-role': user.role || '' };
-      }
-    }
-  } catch {
-    /* ignore malformed currentUser */
-  }
-  return {};
+  return authHeader();
 }
 
 async function apiCall(endpoint, options = {}) {
