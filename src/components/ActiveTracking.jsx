@@ -25,6 +25,7 @@ import QueryStatsIcon from '@mui/icons-material/QueryStats'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import { useDatabase } from '../hooks/useDatabase'
 import DetailedInsights from './DetailedInsights'
+import { downloadReportDump } from '../utils/reportDump'
 import './ActiveTracking.css'
 
 const API_BASE = ''
@@ -764,28 +765,17 @@ const ActiveTracking = () => {
     URL.revokeObjectURL(url)
   }
 
+  // Report dump: one sheet per assessment, one row per attempt, with every
+  // section's marks, level and result text as shown on the PDF report.
   const exportExcel = () => {
-    const headers = ['Organization', 'Employee', 'Quiz', 'Score (%)', 'Status', 'Completed At']
-    const rows = viewAttempts.map(a => [
-      selectedOrg,
-      a.employee,
-      a.quizName,
-      a.score,
-      a.completed_at ? 'Completed' : 'In Progress',
-      a.completed_at ? fmtDateTime(a.completed_at) : ''
-    ])
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    ws['!cols'] = [
-      { wch: 22 }, // Organization
-      { wch: 22 }, // Employee
-      { wch: 26 }, // Quiz
-      { wch: 12 }, // Score
-      { wch: 14 }, // Status
-      { wch: 20 }  // Completed At
-    ];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Active Tracking');
-    XLSX.writeFile(wb, `active-tracking-${selectedOrg}-${quizFileTag}${anonymized ? 'company' : 'internal'}-${fileStamp()}.xlsm`, { bookType: 'xlsm' });
+    downloadReportDump({
+      attempts: viewAttempts,
+      quizzes,
+      packets: dbPackets,
+      userMap,
+      anonymized,
+      fileName: `report-dump-${selectedOrg}-${quizFileTag}${anonymized ? 'company' : 'internal'}-${fileStamp()}.xlsx`
+    })
   }
 
   const exportPDF = async () => {
@@ -1427,7 +1417,7 @@ const ActiveTracking = () => {
                 <TableChartIcon className="btn-icon" /> CSV
               </button>
               <button className="btn btn--outline" onClick={exportExcel} disabled={!hasData}>
-                <TableChartIcon className="btn-icon" /> Excel
+                <TableChartIcon className="btn-icon" /> Excel report dump
               </button>
               <button className="btn btn--primary" onClick={exportPDF} disabled={!hasData || exporting}>
                 <PictureAsPdfIcon className="btn-icon" /> {exporting ? 'Exporting…' : 'PDF'}
