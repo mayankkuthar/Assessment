@@ -335,6 +335,10 @@ export const userApi = {
     return await apiCall('/quiz-attempts');
   },
 
+  async getQuizAttemptById(id) {
+    return await apiCall(`/quiz-attempts/${id}`);
+  },
+
   async getUserStats(userId) {
     return await apiCall(`/users/${userId}/stats`);
   },

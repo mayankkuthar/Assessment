@@ -774,9 +774,14 @@ const ReportViewer = () => {
         setError('');
 
         // Load quiz, attempts, packets, and template in parallel using API client
-        const [quizData, attempts, packetData, templateResData] = await Promise.all([
+        const [quizData, foundAttempt, packetData, templateResData] = await Promise.all([
           quizApi.getQuizById(quizId),
-          userApi.getAllQuizAttempts(),
+          // Just this attempt: the full list is large and slow under load.
+          userApi.getQuizAttemptById(attemptId).catch(() =>
+            // Older API without the single-attempt route.
+            userApi.getAllQuizAttempts()
+              .then(all => (all || []).find(a => String(a.id) === String(attemptId)) || null)
+              .catch(() => null)),
           quizPacketApi.getQuizPackets(quizId),
           pdfTemplateApi.getTemplate(quizId).catch(() => null)
         ]);
@@ -784,7 +789,6 @@ const ReportViewer = () => {
         enrichQuizWithInstructions(quizData);
         const templateData = templateResData?.template || templateResData;
 
-        const foundAttempt = (attempts || []).find(a => String(a.id) === String(attemptId));
         if (!foundAttempt) {
           throw new Error('Attempt not found');
         }

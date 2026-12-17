@@ -15,6 +15,29 @@ import { getAgeCategory } from '../utils/age';
 import { emptyGuardianConsent, isConsentComplete, saveGuardianConsent, getGuardianConsent } from '../utils/guardianConsent';
 import ParentGuardianConsent, { GUARDIAN_CONSENT_STRINGS, GUARDIAN_CONSENT_BLOCKED_MESSAGE } from './ParentGuardianConsent';
 
+// Send a request to the API, retrying when the server is busy (5xx, 429 or a
+// network error) with a short back-off. `makeInit` is called per try so the
+// latest answers are sent. Returns the last Response, or throws if every try
+// failed at the network level.
+async function fetchWithRetry(url, makeInit, tries = 4) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, makeInit());
+      if (res.ok || (res.status < 500 && res.status !== 429)) return res;
+      last = res;
+    } catch (err) {
+      last = err;
+    }
+    if (i < tries - 1) {
+      await new Promise(r => setTimeout(r, 1000 * 2 ** i + Math.random() * 500));
+    }
+  }
+  if (last instanceof Response) return last;
+  throw last;
+}
+
+
 // All page-level static text that should be translated along with the quiz
 // content. Keys are referenced via the `t()` helper inside the component so
 // selecting a language swaps every visible string, not just questions/options.
@@ -355,17 +378,18 @@ const QuizAttempt = () => {
     if (!id) return;
     answersRef.current = updatedAnswers;
     try {
-      await fetch(`/api/quiz-attempts/${id}`, {
+      const res = await fetchWithRetry(`/api/quiz-attempts/${id}`, () => ({
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          answers: updatedAnswers,
+          answers: answersRef.current,
           current_question_index: index,
           status: 'in_progress'
         })
-      });
+      }));
+      if (!res.ok) console.error('Auto-save failed:', res.status);
     } catch (err) {
       console.error('Error auto-saving progress:', err);
     }
@@ -610,16 +634,16 @@ const QuizAttempt = () => {
       const submitId = attemptIdRef.current || attemptId;
       if (submitId) {
         // Update existing attempt to completed
-        attemptResponse = await fetch(`/api/quiz-attempts/${submitId}`, {
+        attemptResponse = await fetchWithRetry(`/api/quiz-attempts/${submitId}`, () => ({
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(attemptData)
-        });
+        }), 5);
       } else {
         // Fallback POST if attemptId is missing
-        attemptResponse = await fetch('/api/quiz-attempts', {
+        attemptResponse = await fetchWithRetry('/api/quiz-attempts', () => ({
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -629,7 +653,7 @@ const QuizAttempt = () => {
             id: Date.now().toString(),
             created_at: currentTime
           })
-        });
+        }), 5);
       }
 
       if (!attemptResponse.ok) {
@@ -648,7 +672,7 @@ const QuizAttempt = () => {
       
     } catch (err) {
       console.error('Error submitting quiz:', err);
-      alert('Failed to submit quiz. Please try again.');
+      alert('We could not submit your answers because the connection is busy. Your answers are saved on this page, so please wait a few seconds and press Submit again.');
     }
   };
 
