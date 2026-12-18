@@ -1,1 +1,29 @@
 /* App.css - Legacy styles removed. See src/styles for active CSS architecture. */
+
+/* ── View-only sub-admin ─────────────────────────────────────────────── */
+.qz-view-only-banner {
+  margin: 0 0 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: #f1ebff;
+  color: #4b2bb0;
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+.qz-view-only-banner.is-alert {
+  background: #fde8f2;
+  color: #a3175f;
+}
+/* Hide add / edit / delete / save / upload controls; the API refuses these
+   changes anyway, this just keeps them out of the way. */
+body.qz-view-only button:has(svg[data-testid="DeleteIcon"]),
+body.qz-view-only button:has(svg[data-testid="DeleteOutlineIcon"]),
+body.qz-view-only button:has(svg[data-testid="EditIcon"]),
+body.qz-view-only button:has(svg[data-testid="AddIcon"]),
+body.qz-view-only button:has(svg[data-testid="AddCircleOutlineIcon"]),
+body.qz-view-only button:has(svg[data-testid="SaveIcon"]),
+body.qz-view-only button:has(svg[data-testid="UploadFileIcon"]),
+body.qz-view-only button:has(svg[data-testid="RemoveIcon"]),
+body.qz-view-only label:has(input[type="file"]) {
+  display: none !important;
+}

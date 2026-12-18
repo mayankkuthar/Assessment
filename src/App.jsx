@@ -170,6 +170,10 @@ function App() {
   const [user, setUser] = useState(null)
   const [isAdmin, setIsAdmin] = useState(false)
   const [isSuperAdmin, setIsSuperAdmin] = useState(false)
+  // Sub-admin ("viewer"): the admin screens for every organisation, read-only.
+  // The API refuses their changes; main.jsx also blocks them before sending.
+  const [isViewer, setIsViewer] = useState(false)
+  const [viewOnlyNotice, setViewOnlyNotice] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   // Assign Quizzes widget state
@@ -220,6 +224,23 @@ function App() {
     if (isSuperAdmin || perms.length === 0) return base
     return base.filter(item => !item.permission || perms.includes(item.permission))
   })()
+
+  // View-only mode: hide edit controls (App.css) and explain blocked changes.
+  useEffect(() => {
+    document.body.classList.toggle('qz-view-only', isViewer)
+    if (!isViewer) return undefined
+    let timer
+    const onBlocked = () => {
+      setViewOnlyNotice(true)
+      clearTimeout(timer)
+      timer = setTimeout(() => setViewOnlyNotice(false), 4000)
+    }
+    window.addEventListener('qz-view-only-blocked', onBlocked)
+    return () => {
+      window.removeEventListener('qz-view-only-blocked', onBlocked)
+      clearTimeout(timer)
+    }
+  }, [isViewer])
 
   // Sync darkMode with body class and persist the choice
   useEffect(() => {
@@ -281,9 +302,11 @@ function App() {
       // Super Admin additionally unlocks restricted actions.
       if (user && user.role) {
         const superAdminUser = user.role === 'super_admin';
-        const isAdminUser = superAdminUser || user.role === 'admin';
+        const viewerUser = user.role === 'viewer';
+        const isAdminUser = superAdminUser || user.role === 'admin' || viewerUser;
         setIsAdmin(isAdminUser);
         setIsSuperAdmin(superAdminUser);
+        setIsViewer(viewerUser);
         console.log('✅ User role detected:', user.role, 'isAdmin:', isAdminUser, 'isSuperAdmin:', superAdminUser);
         return;
       }
@@ -647,7 +670,7 @@ function App() {
                   </div>
                 </div>
                 <div className="navbar__right">
-                  {isAdmin && (
+                  {isAdmin && !isViewer && (
                     <label className="btn btn--outline" style={{ margin: 0, cursor: 'pointer' }}>
                       {tc(CHROME_TEXT.uploadExcel)}
                       <input type="file" accept=".xlsx,.xls" hidden onChange={uploadExcel} />
@@ -661,9 +684,17 @@ function App() {
                     setUser(null);
                     setIsAdmin(false);
                     setIsSuperAdmin(false);
+                    setIsViewer(false);
                   }}>{tc(CHROME_TEXT.logout)}</button>
                 </div>
               </header>
+              {isViewer && (
+                <div className={`qz-view-only-banner${viewOnlyNotice ? ' is-alert' : ''}`} role="status">
+                  {viewOnlyNotice
+                    ? 'This account is view only, so changes are not saved. You can still view and download every report.'
+                    : 'View-only access: you can view everything and download all reports. Changes are turned off.'}
+                </div>
+              )}
               
               {/* Content Area */}
               <div className="content-area">

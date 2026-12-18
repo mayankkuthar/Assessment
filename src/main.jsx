@@ -19,6 +19,14 @@ function withAuth(init) {
   return { ...init, headers };
 }
 
+function isViewOnlyUser() {
+  try {
+    return JSON.parse(localStorage.getItem('currentUser') || 'null')?.role === 'viewer';
+  } catch {
+    return false;
+  }
+}
+
 {
   const originalFetch = window.fetch;
   window.fetch = function (input, init) {
@@ -30,6 +38,16 @@ function withAuth(init) {
       return originalFetch(input, init);
     }
     if (typeof url === 'string' && (url.startsWith('/api') || url.includes('happimynd.com/new_api'))) {
+      // View-only sub-admins: don't send changes (the API refuses them too).
+      // Sign-in/out stay allowed; reads and report downloads are GETs.
+      const method = String((init && init.method) || (typeof input !== 'string' && input.method) || 'GET').toUpperCase();
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !/\/(api|new_api)\/auth\//.test(url) && isViewOnlyUser()) {
+        window.dispatchEvent(new Event('qz-view-only-blocked'));
+        return Promise.resolve(new Response(
+          JSON.stringify({ detail: 'View-only access', error: 'View-only access: changes are not allowed.' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        ));
+      }
       const targetUrl = import.meta.env.PROD && url.startsWith('/api')
         ? `https://happimynd.com/new_api${url.replace(/^\/api/, '')}`
         : url;
